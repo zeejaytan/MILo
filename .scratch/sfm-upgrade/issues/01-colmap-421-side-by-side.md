@@ -52,6 +52,10 @@ COLMAP_SRC=$TOOLS/src/colmap-4.2.1 COLMAP_BUILD_DIR=$TOOLS/src/colmap_build-4.2.
 sbatch slurm/build_sfm_tools.slurm
 ```
 
+Submitted 2026-12-18 15:03 as **job 37199761** (`-p gpu-a100-short,gpu-a100,gpu-a100-preempt
+-c 8 -t 4:00:00`; rerun skips COLMAP if it installed before a timeout). Run:
+`MILo/runs/20261218-1503_3da0b2f_build-colmap-4.2.1` (README lists the variables).
+
 - [ ] Build job reaches COMPLETED with "Verified on <node> with a GPU present"; `colmap -h`
       banner reads 4.2.1 with CUDA
 - [ ] One already-good capture re-run with `SFM_ENV=$TOOLS/sfm-4.2.1

@@ -31,8 +31,9 @@ Facts checked 2026-12-18:
   `transformers` `Sam3Model.from_pretrained` cannot load it (transformers 5.15 in
   `tools/sam3`; third-party comparisons say transformers support is not there yet).
   Loading it needs Meta's `sam3` package (github.com/facebookresearch/sam3).
-- Weights pre-downloaded to the HF cache on Spartan (see below); jobs run with
-  `HF_HUB_OFFLINE=1`.
+- Weights downloaded 2026-12-18 to the HF cache on Spartan:
+  `~/.cache/huggingface/hub/models--facebook--sam3.1/snapshots/daa63191...` (3.3 GB, no
+  incomplete blobs). Jobs run with `HF_HUB_OFFLINE=1`. Home is at 41 of 50 GB.
 
 ## Approach (settled, worker does not design)
 
