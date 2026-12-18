@@ -48,11 +48,15 @@ set -euo pipefail
 #   ./scripts/remote/pull_and_sbatch.sh slurm/build_sfm_tools.slurm
 
 TOOLS=/data/gpfs/projects/punim2657/tools
-ENV_PREFIX=$TOOLS/sfm
+# All overridable so a newer toolchain can be built beside the live one, e.g.
+#   COLMAP_FROM_SOURCE=1 COLMAP_VERSION=4.2.1 ENV_PREFIX=$TOOLS/sfm-4.2.1 \
+#   OPENMVS_PREFIX=$TOOLS/openmvs-2.4.0-colmap4.2.1 COLMAP_SRC=$TOOLS/src/colmap-4.2.1 ...
+# The source checkouts are reused when present, so a new version needs its own COLMAP_SRC.
+ENV_PREFIX="${ENV_PREFIX:-$TOOLS/sfm}"
 OPENMVS_SRC=$TOOLS/src/openMVS
 VCG_SRC=$TOOLS/src/VCG
-OPENMVS_BUILD=$TOOLS/src/openMVS_build
-OPENMVS_PREFIX=$TOOLS/openmvs-2.4.0
+OPENMVS_BUILD="${OPENMVS_BUILD:-$TOOLS/src/openMVS_build}"
+OPENMVS_PREFIX="${OPENMVS_PREFIX:-$TOOLS/openmvs-2.4.0}"
 
 COLMAP_VERSION="${COLMAP_VERSION:-4.1.1}"
 # cuda | cpu. The cpu build still provides global_mapper, which is CPU work anyway, so it
@@ -68,8 +72,8 @@ COLMAP_BUILD="${COLMAP_BUILD:-cuda}"
 # freeimage, glog, flann and the rest still come prebuilt from conda-forge and only
 # COLMAP itself is compiled.
 COLMAP_FROM_SOURCE="${COLMAP_FROM_SOURCE:-0}"
-COLMAP_SRC=$TOOLS/src/colmap
-COLMAP_BUILD_DIR=$TOOLS/src/colmap_build
+COLMAP_SRC="${COLMAP_SRC:-$TOOLS/src/colmap}"
+COLMAP_BUILD_DIR="${COLMAP_BUILD_DIR:-$TOOLS/src/colmap_build}"
 OPENMVS_TAG="${OPENMVS_TAG:-v2.4.0}"
 NPROC="${SLURM_CPUS_PER_TASK:-16}"
 
@@ -138,7 +142,7 @@ if [[ "$COLMAP_FROM_SOURCE" == "1" ]]; then
         "gcc_linux-64=14.*" "gxx_linux-64=14.*" \
         "ceres-solver=2.2.0=h*" suitesparse eigen openimageio glew glog gflags \
         flann metis sqlite lz4 curl openssl \
-        "opencv=4.*" cgal-cpp libboost-devel gmp mpfr nanoflann zlib openblas
+        "opencv=4.*" cgal-cpp libboost-devel gmp mpfr nanoflann zlib openblas numpy
     # nanoflann is required by OpenMVS's libs/Common. It was missed the first time
     # because only the TOP-LEVEL CMakeLists was read; the sub-project CMakeLists carry
     # dependencies of their own. The full set, from grepping every CMakeLists at v2.4.0:

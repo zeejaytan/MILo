@@ -49,6 +49,9 @@ module load Miniforge3/24.7.1-2
 eval "$(conda shell.bash hook)"
 conda activate /data/gpfs/projects/punim2657/tools/sam3
 export PYTHONNOUSERSITE=1
+# facebook/sam3 is gated: an online check from a compute node got 401 (job 37198078) though
+# the weights are cached, so load from the cache only.
+export HF_HUB_OFFLINE=1
 
 python "$MILO/repo/scripts/sam3_masks.py" \
     --images "$IMAGES" --out "$OUT" --overlay-every "${OVERLAY_EVERY:-20}"

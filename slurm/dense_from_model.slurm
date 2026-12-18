@@ -31,8 +31,8 @@ MODEL_REL="${2:?second argument is the model path relative to the work directory
 TAG="${TAG:-incremental}"
 
 TOOLS=/data/gpfs/projects/punim2657/tools
-SFM_ENV=$TOOLS/sfm
-OPENMVS_BIN=$TOOLS/openmvs-2.4.0/bin/OpenMVS
+SFM_ENV="${SFM_ENV:-$TOOLS/sfm}"
+OPENMVS_BIN="${OPENMVS_BIN:-$TOOLS/openmvs-2.4.0/bin/OpenMVS}"
 PHOTO_ROOT=/data/gpfs/projects/punim2657/Rabati2025
 MILO=/data/gpfs/projects/punim2657/MILo
 

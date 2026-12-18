@@ -94,8 +94,8 @@ MASK_PATH="${MASK_PATH:-}"
 FULL_RES="${FULL_RES:-0}"
 
 TOOLS=/data/gpfs/projects/punim2657/tools
-SFM_ENV=$TOOLS/sfm
-OPENMVS_BIN=$TOOLS/openmvs-2.4.0/bin/OpenMVS
+SFM_ENV="${SFM_ENV:-$TOOLS/sfm}"
+OPENMVS_BIN="${OPENMVS_BIN:-$TOOLS/openmvs-2.4.0/bin/OpenMVS}"
 PHOTO_ROOT=/data/gpfs/projects/punim2657/Rabati2025
 PHOTOGRAMMETRY=/data/gpfs/projects/punim2657/Photogrammetry
 MILO_REPO=/data/gpfs/projects/punim2657/MILo/repo

@@ -41,7 +41,7 @@ CAPTURE="${1:?usage: sbatch colmap_mesh.slurm <capture> [dense-subdir]}"
 DENSE_DIR="${2:-dense_incremental}"
 
 TOOLS=/data/gpfs/projects/punim2657/tools
-SFM_ENV=$TOOLS/sfm
+SFM_ENV="${SFM_ENV:-$TOOLS/sfm}"
 MILO=/data/gpfs/projects/punim2657/MILo
 W="/data/gpfs/projects/punim2657/Rabati2025/$CAPTURE/work_colmap_openmvs"
 DENSE="$W/$DENSE_DIR"

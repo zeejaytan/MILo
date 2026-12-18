@@ -57,8 +57,9 @@ echo "  reference: $REF"
 module purge
 module load Miniforge3/24.7.1-2
 eval "$(conda shell.bash hook)"
-conda activate /data/gpfs/projects/punim2657/tools/sfm
+conda activate "${SFM_ENV:-/data/gpfs/projects/punim2657/tools/sfm}"
 export PYTHONNOUSERSITE=1
+export HF_HUB_OFFLINE=1
 export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-8}"
 
 cd "$REPO"
