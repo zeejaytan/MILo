@@ -42,6 +42,7 @@ eval "$(conda shell.bash hook)"
 conda activate /data/gpfs/projects/punim2657/tools/sam3
 export PYTHONNOUSERSITE=1
 export HF_HUB_OFFLINE=1
+export HF_HUB_CACHE=/data/gpfs/projects/punim2657/MILo/hf_cache/hub
 export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-16}"
 
 python "$MILO/repo/scripts/measure_base.py" \

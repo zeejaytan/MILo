@@ -1,51 +1,45 @@
 # 02: SAM 3.1 as an option for the masking and plate-measuring stages
 
-**What to build:** `sam3_masks.py` and `measure_base.py` can run on SAM 3.1
-(`facebook/sam3.1`, checkpoint `sam3.1_multiplex.pt`) when asked, in a new environment
-`tools/sam31`, with SAM 3 through transformers staying the default. Mask outputs, file names
-and the mask-count verification are unchanged.
+**What to build:** nothing. Kept as the record of why SAM 3.1 is not used.
 
 **Answers:** none
 
-**Blocked by:** None (can start immediately)
+**Blocked by:** None
 
-**Status:** ready-for-agent
+**Status:** wontfix
 
 **Worker:** unassigned
 
-**Budget:** medium 5
+**Budget:** none
 
-**Hand-over:** DeepSeek: hidden check to be written by the lead before dispatch (from a
-laptop Claude Code / Codex session; this Cursor session cannot reach DSH)
+**Hand-over:** none
 
-## Why, and what to watch (user, 2026-12-18: "get the new sam 3.1")
+## Decision (user, 2026-12-18: "keep this note about 3.1 and delete the weights")
 
-Lead's advice before the user reaffirmed: SAM 3.1 (2026-03-27) changes video tracking
-(Object Multiplex); Meta and comparisons say single-image results are essentially the same as
-SAM 3. Our masks are single photos, so expect no quality change; the result must be compared
-on photos, not assumed.
+Stay on SAM 3 (`facebook/sam3` through transformers). SAM 3.1 is not used and its weights
+were deleted.
 
-Facts checked 2026-12-18:
-- Account `zjtan` has access to the gated `facebook/sam3.1`; a file download succeeded.
-- The repo holds `sam3.1_multiplex.pt` and configs but NO `model.safetensors`, so
-  `transformers` `Sam3Model.from_pretrained` cannot load it (transformers 5.15 in
-  `tools/sam3`; third-party comparisons say transformers support is not there yet).
-  Loading it needs Meta's `sam3` package (github.com/facebookresearch/sam3).
-- Weights downloaded 2026-12-18 to the HF cache on Spartan:
-  `~/.cache/huggingface/hub/models--facebook--sam3.1/snapshots/daa63191...` (3.3 GB, no
-  incomplete blobs). Jobs run with `HF_HUB_OFFLINE=1`. Home is at 41 of 50 GB.
+- **What SAM 3.1 changes:** video tracking only (Object Multiplex: several objects tracked
+  in one pass). The detector that finds an object in one image is the same as SAM 3's; Meta
+  claims no single-image improvement. Sources:
+  https://github.com/facebookresearch/sam3/blob/main/RELEASE_SAM3p1.md,
+  https://ai.meta.com/blog/segment-anything-model-3/ (2026-03-27).
+- **Why that settles it here:** our masks are made photo by photo; nothing in the pipeline
+  tracks sherds across frames. Expected result of switching: the same masks.
+- **What switching would cost:** `facebook/sam3.1` ships only Meta's checkpoint
+  `sam3.1_multiplex.pt`, no `model.safetensors`, so transformers (5.15 in `tools/sam3`)
+  cannot load it. It would need a new env with Meta's `sam3` package and a second code path
+  in `sam3_masks.py` and `measure_base.py`.
+- **Reopen only if** a step starts treating the turntable photos as a video and tracking
+  sherds across frames.
 
-## Approach (settled, worker does not design)
+## Weights: downloaded, then deleted (2026-12-18)
 
-- New conda env `tools/sam31` (never modify `tools/sam3`): Python 3.12, torch with CUDA 12.8
-  wheels (driver is 12.8), `pip install` Meta's `sam3` at a pinned commit, plus what
-  `sam3_masks.py` / `measure_base.py` import.
-- Add `--backend {transformers,sam3pkg}` (default `transformers`) to both scripts; the
-  `sam3pkg` branch builds the image model from the 3.1 checkpoint and runs the same text
-  prompts, returning masks in the same shape the existing code expects.
-- `sam3_masks.slurm` / `measure_base.slurm`: `SAM3_ENV` and `SAM3_BACKEND` overridable,
-  defaults unchanged.
-
-- [ ] On one capture, SAM 3 and SAM 3.1 masks written for every photo; mask-count check passes
-- [ ] Side-by-side overlays of both on the same photos, looked at by the lead
-- [ ] Defaults unchanged: a run with no new variables is byte-identical in its commands
+- Account `zjtan` has access to the gated repo (download tested 2026-12-18).
+- Revision `daa63191845a41281374e725f4c9e51c7a824460`; `sam3.1_multiplex.pt` is blob
+  sha256 `0567debeec80ba4ac6369540c6c248025283cb3ff2b92827509e57e2b3541cb6`,
+  3,502,755,717 bytes (3.3 GB with configs). Re-download exactly with
+  `HF_HUB_CACHE=/data/gpfs/projects/punim2657/MILo/hf_cache/hub` and
+  `snapshot_download("facebook/sam3.1", revision="daa63191845a41281374e725f4c9e51c7a824460")`.
+- Deleted from `~/.cache/huggingface/hub/models--facebook--sam3.1` and
+  `MILo/hf_cache/hub/models--facebook--sam3.1`; no job used them.

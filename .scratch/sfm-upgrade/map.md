@@ -16,4 +16,12 @@ unchanged); Hugging Face https://huggingface.co/facebook/sam3.1 (no safetensors,
 `sam3.1_multiplex.pt`); this repo's `slurm/build_sfm_tools.slurm` notes on the CUDA 12.8 driver.
 
 - `issues/01-colmap-421-side-by-side.md`: build 4.2.1 into `tools/sfm-4.2.1`, select per run.
-- `issues/02-sam31-masks.md`: SAM 3.1 through Meta's package, as an option.
+- `issues/02-sam31-masks.md`: SAM 3.1, wontfix (video-only change; weights deleted).
+
+Model cache moved to project storage 2026-12-18 (user: work files belong under
+`/data/gpfs/projects/punim2657/`, not home): `MILo/hf_cache/hub`, copy job 37199941
+COMPLETED, sha256 of every weight blob and `cmp` of every file against home passed. The
+SAM 3 jobs set `HF_HUB_CACHE` to it from MILo commit after 349ca72. **Pending:** delete
+`~/.cache/huggingface/hub/models--facebook--sam3` (6.5 GB) once the Loc 1103 masks/scale
+jobs submitted before that commit (D01 37198682/37198685, D04 37198676/37198679, D05
+37198687/37198690, held 37194054/37194103 chains) have finished; they still read home.
