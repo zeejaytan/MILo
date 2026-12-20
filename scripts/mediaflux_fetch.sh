@@ -25,7 +25,13 @@ set -euo pipefail
 
 # Rabati 2023 photogrammetry allocation. The layout underneath it is not assumed —
 # use --list to see it, then pass a full namespace if a capture sits deeper.
-MF_ROOT="${MF_ROOT:-/projects/proj-1000_rbt23photogrammetry-1128.4.1250/Rabati2025}"
+MF_ALLOCATION="${MF_ALLOCATION:-/projects/proj-1000_rbt23photogrammetry-1128.4.1250}"
+MF_ROOT_2025="${MF_ROOT_2025:-${MF_ALLOCATION%/}/Rabati2025}"
+MF_ROOT_2026="${MF_ROOT_2026:-${MF_ALLOCATION%/}/Rabati2026}"
+# MF_ROOT is an explicit override (one fixed root). When unset, upload and
+# download choose Rabati2026 for date directories ending in 2026 and
+# Rabati2025 for everything else.
+MF_ROOT="${MF_ROOT:-}"
 PHOTO_ROOT="${PHOTO_ROOT:-/data/gpfs/projects/punim2657/Rabati2025}"
 TOKEN_CFG="${TOKEN_CFG:-$HOME/.Arcitecta/mflux-token.cfg}"
 BASE_CFG="${BASE_CFG:-$HOME/.Arcitecta/mflux.cfg}"
@@ -67,11 +73,40 @@ check_failures() {
     echo $(( missing + mismatch ))
 }
 
+# Return the first 8-digit date directory in a capture/local path, if any.
+date_dir_of() {
+    local p="${1#/}" part
+    local IFS='/'
+    for part in $p; do
+        if [[ "$part" =~ ^[0-9]{8}$ ]]; then
+            printf '%s\n' "$part"
+            return 0
+        fi
+    done
+    return 0
+}
+
+# Mediaflux archive root for a capture or local directory: 2026 date
+# directories live under Rabati2026, the rest under Rabati2025.
+resolve_archive_root() {
+    if [[ -n "${MF_ROOT:-}" ]]; then
+        printf '%s\n' "${MF_ROOT%/}"
+        return 0
+    fi
+    local date_dir
+    date_dir=$(date_dir_of "$1")
+    case "$date_dir" in
+        *2026) printf '%s\n' "${MF_ROOT_2026%/}" ;;
+        *2025) printf '%s\n' "${MF_ROOT_2025%/}" ;;
+        *)     printf '%s\n' "${MF_ROOT_2025%/}" ;;
+    esac
+}
+
 usage() {
     echo "Usage: $0 --list [sub-namespace]" >&2
     echo "       $0 <capture> [mediaflux-namespace]" >&2
     echo "       $0 --up <local-path> [mediaflux-namespace]" >&2
-    echo "Allocation root (override with \$MF_ROOT): $MF_ROOT" >&2
+    echo "Archive roots: ${MF_ROOT_2025%/} (2025), ${MF_ROOT_2026%/} (2026); override with \$MF_ROOT" >&2
     exit 1
 }
 [[ $# -ge 1 ]] || usage
@@ -84,7 +119,17 @@ echo "Config: $MF_CONFIG$([[ $UNATTENDED == 1 ]] && echo ' (token — unattended
 
 # --- browse -------------------------------------------------------------------------
 if [[ "$1" == "--list" ]]; then
-    NS="${MF_ROOT%/}${2:+/${2#/}}"
+    if [[ -n "${2:-}" ]]; then
+        if [[ "$2" == /* || "$2" == projects/* ]]; then
+            NS="${2%/}"
+        else
+            NS="$(resolve_archive_root "$2")/${2#/}"
+        fi
+    elif [[ -n "${MF_ROOT:-}" ]]; then
+        NS="${MF_ROOT%/}"
+    else
+        NS="${MF_ALLOCATION%/}"
+    fi
     echo "Listing $NS"
     echo
     # Enumeration goes through unimelb-mf-check against an EMPTY temporary directory:
@@ -120,7 +165,7 @@ fi
 if [[ "$1" == "--up" ]]; then
     SRC="${2:?Usage: $0 --up <local-path> [namespace]}"
     [[ -e "$SRC" ]] || { echo "No such path: $SRC" >&2; exit 1; }
-    DEST_NS="${3:-${MF_ROOT%/}}"
+    DEST_NS="${3:-$(resolve_archive_root "$SRC")}"
     LABEL=$(basename "$SRC")
 
     echo "Spartan   : $SRC"
@@ -163,7 +208,7 @@ fi
 
 # --- download -----------------------------------------------------------------------
 CAPTURE="$1"
-SRC_NAMESPACE="${2:-${MF_ROOT%/}/${CAPTURE}}"
+SRC_NAMESPACE="${2:-$(resolve_archive_root "$CAPTURE")/${CAPTURE#/}}"
 DEST="${PHOTO_ROOT}/${CAPTURE}"
 
 mkdir -p "$DEST"
