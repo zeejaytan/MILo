@@ -54,8 +54,12 @@ fi
 # had just declared clean. The summary rows are the authority.
 check_failures() {
     local csv="$1" missing mismatch
-    missing=$(awk -F, '/Number of assets \(missing\)/  {gsub(/[^0-9]/,"",$4); print $4}' "$csv")
-    mismatch=$(awk -F, '/Number of assets \(content mismatch\)/ {gsub(/[^0-9]/,"",$4); print $4}' "$csv")
+    # Current client (2026-12) prints "Number of files (missing)" /
+    # "Number of files (content mismatch)"; older versions printed
+    # "Number of assets (...)". Accept both; the CSV summary rows are
+    # the authority whichever wording the installed client uses.
+    missing=$(awk -F, '/Number of (assets|files) \(missing\)/  {gsub(/[^0-9]/,"",$4); print $4}' "$csv")
+    mismatch=$(awk -F, '/Number of (assets|files) \(content mismatch\)/ {gsub(/[^0-9]/,"",$4); print $4}' "$csv")
     if [[ -z "$missing" || -z "$mismatch" ]]; then
         echo "UNPARSEABLE"
         return
