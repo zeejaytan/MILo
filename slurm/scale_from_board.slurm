@@ -107,14 +107,14 @@ fi
 # Rim-independent, so it does not need the plate's absolute size to be right -- only the
 # 60 mm difference between its two nominal edges. Reported, never applied.
 echo
-echo "=== cross-check against the blue base plate (rim-independent) ==="
+echo "=== cross-check against the season's reference plate (rim-independent) ==="
 if [[ -s "$D/scene_dense.ply" ]]; then
     # measure_base.py runs ~16 SAM 3 inferences to find the plate, so it needs the sam3
     # environment, not the sfm one scale_mesh.py ran in. Swapping here rather than at the
     # top keeps each tool in the environment it was built against.
     conda activate /data/gpfs/projects/punim2657/tools/sam3
     python scripts/measure_base.py \
-        --dense "$D" --cloud "$D/scene_dense.ply" --out "$MILO/base/$CAPTURE" \
+        --capture "$CAPTURE" --dense "$D" --cloud "$D/scene_dense.ply" --out "$MILO/base/$CAPTURE" \
         --views "${VIEWS:-16}" || {
         echo "  the plate measurement refused or failed -- that does NOT invalidate the"
         echo "  board reading above. It is the coarser of the two rulers and it is the one"

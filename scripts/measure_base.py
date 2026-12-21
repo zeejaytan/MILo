@@ -54,6 +54,7 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image
+from scale_sidecar import plate_for_capture
 
 LONG_MM, SHORT_MM = 190.0, 130.0          # top face of the base, from the record
 TRUE_ASPECT = LONG_MM / SHORT_MM          # 1.4615
@@ -339,8 +340,9 @@ def main():
     ap.add_argument("--views", type=int, default=24)
     ap.add_argument("--vote", type=float, default=0.6)
     ap.add_argument("--seg-side", type=int, default=1600)
-    ap.add_argument("--plate", choices=("blue", "gray"), default="blue",
-                    help="reference appearance. Gray removes the blue point prefilter.")
+    ap.add_argument("--capture", default="", help="DDMMYYYY/tree, for the season's reference plate")
+    ap.add_argument("--plate", choices=("blue", "gray"),
+                    help="reference appearance if the capture season is unspecified")
     ap.add_argument("--fuse-saved-depth", type=Path, metavar="COLMAP",
                     help="make a gray-plate-only cloud from existing geometric depth maps")
     ap.add_argument("--reuse-plate-depth", type=Path, metavar="REPORT_DIR",
@@ -350,6 +352,12 @@ def main():
                          "catches a dense cloud that has built the plate twice.")
     ap.add_argument("--write-measurement-env", action="store_true")
     args = ap.parse_args()
+    if not args.capture and args.dense.parent.name == "work_colmap_openmvs":
+        args.capture = "/".join(args.dense.parent.parent.parts[-2:])
+    expected = plate_for_capture(args.capture)
+    if expected and args.plate and args.plate != expected:
+        ap.error(f"{args.capture} uses the {expected} plate")
+    args.plate = expected or args.plate or "blue"
     if args.views < 1:
         ap.error("--views must be positive")
     if (args.fuse_saved_depth or args.reuse_plate_depth) and args.plate != "gray":
@@ -482,7 +490,7 @@ def main():
     cross_rejected = args.plate == "gray" and len(ok) == 2 and cross > 0.03
     if cross_rejected:
         chosen = None
-    out = dict(reference=args.plate, dense_source=str(cloud), measurements=results,
+    out = dict(reference=args.plate, capture=args.capture, dense_source=str(cloud), measurements=results,
                cross_cloud_disagreement=cross,
                chosen=(chosen["cloud"] if chosen else None), accepted=bool(chosen))
     if chosen:

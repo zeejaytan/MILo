@@ -54,8 +54,8 @@ export PYTHONNOUSERSITE=1
 export HF_HUB_OFFLINE=1
 export HF_HUB_CACHE=/data/gpfs/projects/punim2657/MILo/hf_cache/hub
 
-python "$MILO/repo/scripts/sam3_masks.py" \
-    --images "$IMAGES" --out "$OUT" --overlay-every "${OVERLAY_EVERY:-20}"
+python "${MILO_REPO:-$MILO/repo}/scripts/sam3_masks.py" \
+    --capture "$CAPTURE" --images "$IMAGES" --out "$OUT" --overlay-every "${OVERLAY_EVERY:-20}"
 rc=$?
 echo "  (exit $rc)"
 
