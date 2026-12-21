@@ -10,7 +10,7 @@
 
 set -uo pipefail
 
-# Measure the blue base plate and put the reconstruction into millimetres.
+# Measure the reference plate and record the conversion to millimetres.
 #
 # Runs on CPU deliberately. It needs only ~16 SAM 3 inferences, and queueing it behind the
 # project's own GPU reconstruction jobs wasted an hour for work that does not need a GPU.
@@ -30,7 +30,8 @@ DENSE_DIR="${2:-dense_masked}"
 MILO=/data/gpfs/projects/punim2657/MILo
 W="/data/gpfs/projects/punim2657/Rabati2025/$CAPTURE/work_colmap_openmvs"
 D="$W/$DENSE_DIR"
-OUT="$MILO/base/$CAPTURE"
+OUT="${MEASUREMENT_OUT:-$MILO/base/$CAPTURE}"
+REPO="${MILO_REPO:-$MILO/repo}"
 
 echo "=== base measurement for $CAPTURE ($DENSE_DIR) started $(date) ==="
 [[ -d "$D/sparse" ]] || { echo "No undistorted model at $D/sparse" >&2; exit 1; }
@@ -45,13 +46,27 @@ export HF_HUB_OFFLINE=1
 export HF_HUB_CACHE=/data/gpfs/projects/punim2657/MILo/hf_cache/hub
 export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-16}"
 
-python "$MILO/repo/scripts/measure_base.py" \
+write_env=()
+if [[ "${MEASUREMENT_WRITE_ENV:-1}" == "1" ]]; then
+    write_env=(--write-measurement-env)
+fi
+depth_args=()
+if [[ -n "${COLMAP_FOR_SCALE:-}" ]]; then
+    depth_args=(--fuse-saved-depth "$COLMAP_FOR_SCALE")
+fi
+if [[ -n "${PLATE_DEPTH_REPORT:-}" ]]; then
+    depth_args+=(--reuse-plate-depth "$PLATE_DEPTH_REPORT")
+fi
+python "$REPO/scripts/measure_base.py" \
     --dense "$D" --cloud "$D/scene_dense.ply" --out "$OUT" \
-    --views "${VIEWS:-16}" --write-measurement-env
+    --plate "${PLATE_REFERENCE:-blue}" --views "${VIEWS:-16}" \
+    --seg-side "${SEG_SIDE:-1600}" "${write_env[@]}" "${depth_args[@]}"
 rc=$?
 
 echo
-if [[ "$rc" -eq 0 ]]; then
+if [[ "$rc" -eq 0 && "${#write_env[@]}" -eq 0 ]]; then
+    echo "  candidate scale recorded in $OUT/base_measurement.json for review"
+elif [[ "$rc" -eq 0 ]]; then
     echo "  scale accepted; measurement.env written to $W"
     echo "  apply it with the photogrammetry pipeline's scale_apply.py, which rewrites the"
     echo "  sparse model so every downstream mesh inherits the scale rather than each mesh"
