@@ -71,8 +71,15 @@ CROP_ROI="${CROP_ROI:-0}"
 #    neighbouring sherd surfaces. Fracture faces are the whole point of this capture.
 DECIMATE="${DECIMATE:-1}"
 # Allowed epipolar error during two-view geometry estimation. GLOMAP's guide recommends
-# 4 or 10 for high-resolution or blurry images; these frames are 5568x3712.
-EPIPOLAR_ERROR="${EPIPOLAR_ERROR:-10}"
+# 4 or 10 for high-resolution or blurry images; default to COLMAP's tighter 4 px for
+# incremental mapping (10 px admitted false repeating-feature matches on A01 job 37504704).
+if [[ -z "${EPIPOLAR_ERROR:-}" ]]; then
+    if [[ "$MAPPER" == "global" ]]; then
+        EPIPOLAR_ERROR=10
+    else
+        EPIPOLAR_ERROR=4
+    fi
+fi
 # Affine-covariant features. COLMAP's FAQ names this, with domain-size pooling, as the
 # remedy when a reconstruction registers poorly, and its own "extreme" quality preset
 # turns it on. It matters here specifically: a sherd clamped on a rotating tree is seen
@@ -507,9 +514,19 @@ if [[ -f "$TURNTABLE_REFERENCE" ]]; then
     fi
 else
     echo "  no marker board reference for $GROUP (looked for $TURNTABLE_REFERENCE)"
-    echo "  falling back to the camera-arc check, which is ADVISORY: it catches a"
-    echo "  collapsed solve but not a bent one. Read its output."
-    "$MILO_PY" "$MILO_REPO/scripts/check_turntable.py" "$BEST" || true
+    echo "  running camera-arc + frame-order check (STRICT on COLLAPSED/BENT unless ALLOW_BENT=1)."
+    rc=0
+    "$MILO_PY" "$MILO_REPO/scripts/check_turntable.py" "$BEST" || rc=$?
+    if [[ $rc -ne 0 ]]; then
+        if [[ "${ALLOW_BENT:-0}" == "1" ]]; then
+            echo "  WARNING: turntable check returned $rc, continuing only because ALLOW_BENT=1." >&2
+        else
+            echo >&2
+            echo "Turntable check failed (status $rc: COLLAPSED, BENT, or too small)." >&2
+            echo "Stopping before undistortion and dense MVS. Inspect $BEST." >&2
+            exit 1
+        fi
+    fi
 fi
 
 # Undistortion expects the chosen model; give it its own directory rather than renaming,

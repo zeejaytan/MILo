@@ -83,7 +83,13 @@ fi
 MILO=/data/gpfs/projects/punim2657/MILo
 REPO=$MILO/repo
 IMAGES="/data/gpfs/projects/punim2657/Rabati2025/$CAPTURE"
-MASKS="$MILO/masks/$CAPTURE/masks_object"
+# SfM uses masks_measure by default (sherds + asymmetric blue base plate only).
+# On A01 (job 37504704), masks_object kept the repeating clamp tree and 36-tick
+# black turntable platter (65.6% of SIFT keypoints), producing 389 false ~90 deg
+# matches and a 90.45 deg folded camera ring. Override with SFM_MASK_SET=masks_object
+# only when testing object+rig masking deliberately.
+SFM_MASK_SET="${SFM_MASK_SET:-masks_measure}"
+MASKS="$MILO/masks/$CAPTURE/$SFM_MASK_SET"
 TAG="${TAG:-masked}"
 [[ "$UNMASKED" == 1 ]] && TAG="unmasked"
 
@@ -134,10 +140,11 @@ if [[ "$FROM" -gt 1 ]]; then
         # sbatch chain: the masks are the stage most likely to need a second look, and
         # re-segmenting 164 frames to re-run the reconstruction wastes ten GPU minutes.
         # Both sets are checked here, because a half-present mask set fails much later.
-        NOBJ=$(find "$MASKS" -maxdepth 1 -name '*.png' 2>/dev/null | wc -l)
+        # Check the selected SfM mask set (plus masks_measure for downstream OpenMVS).
+        NSEL=$(find "$MASKS" -maxdepth 1 -name '*.png' 2>/dev/null | wc -l)
         NMEA=$(find "$MILO/masks/$CAPTURE/masks_measure" -maxdepth 1 -name '*.png' 2>/dev/null | wc -l)
-        echo "  1. masks          REUSED: $NOBJ object, $NMEA measure, for $N photographs"
-        [[ "$NOBJ" -eq "$N" && "$NMEA" -eq "$N" ]] || {
+        echo "  1. masks          REUSED: $NSEL $SFM_MASK_SET, $NMEA masks_measure, for $N photographs"
+        [[ "$NSEL" -eq "$N" && "$NMEA" -eq "$N" ]] || {
             echo "Mask counts do not match the $N photographs -- rerun sam3_masks.slurm." >&2
             echo "A count mismatch usually means a photograph was added or removed since." >&2
             exit 1; }
