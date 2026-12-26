@@ -251,6 +251,7 @@ if [[ "$HAVE_FEATURES" -lt "$N" ]]; then
         # than after it. Cheap, but it only catches the ways of failing we thought of --
         # the check that matters runs after extraction, below.
         "$MILO_PY" "$MILO_REPO/scripts/check_masks.py" \
+            ${MIN_KEPT_AREA:+--min-kept "$MIN_KEPT_AREA"} \
             --images "$IMAGES" --masks "$MASK_PATH" || exit 1
         MASK_ARGS=(--ImageReader.mask_path "$MASK_PATH")
     fi
@@ -276,6 +277,7 @@ if [[ "$HAVE_FEATURES" -lt "$N" ]]; then
     # masking at all, which is how a masked run of A02 cost 1h37m and produced nothing.
     if [[ -n "$MASK_PATH" ]]; then
         "$MILO_PY" "$MILO_REPO/scripts/check_masks.py" \
+            ${MIN_KEPT_AREA:+--min-kept "$MIN_KEPT_AREA"} \
             --images "$IMAGES" --masks "$MASK_PATH" --database "$DB" || exit 1
     fi
 else

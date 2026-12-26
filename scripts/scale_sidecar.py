@@ -32,6 +32,7 @@ already carries one, which is invisible and makes every measurement wrong by the
 the factor.
 """
 import json
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -74,6 +75,7 @@ UNREADABLE = "unreadable"  # a sidecar is there and cannot be trusted -- do not 
 # questions and the board wins only the first.
 
 PLATE = "blue base plate"
+GREY_PLATE = "grey metal plate"
 BOARD = "turntable marker board"
 
 SOURCE_CAVEAT = {
@@ -81,10 +83,22 @@ SOURCE_CAVEAT = {
            "0.42% against the turntable marker board, on the 2025 rig via the "
            "2025-07-03/N01 capture; the short edge is unverified, and the check has not "
            "been repeated on any later rig",
+    GREY_PLATE: "The 190x130 mm top face is the declared reference. Agreement between edges "
+                "and reconstructions checks repeatability against those dimensions. The 2026 "
+                "plate dimensions have not been independently verified.",
     BOARD: "the board's lattice is the ruler; its printed 40.0 mm pitch is a designed "
            "value identified by a ruler reading +/-1.25% on a single step, so accuracy "
            "is capped there and not by the fit, which is far tighter",
 }
+
+
+def plate_for_capture(capture):
+    """Return the plate for a DDMMYYYY/tree capture when its season is known."""
+    date = capture.split("/", 1)[0]
+    match = re.fullmatch(r"[0-9]{4}(202[56])", date)
+    if match:
+        return {"2025": "blue", "2026": "gray"}[match[1]]
+    return None
 
 
 def sidecar_path(mesh_path) -> Path:

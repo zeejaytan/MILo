@@ -64,7 +64,20 @@ NAMING = {
 MASKED_KEYPOINT_FRACTION_MAX = 0.01
 # A mask keeping less than this much of the frame is not isolating an object, it is
 # deleting one. The first hand-built attempt here kept 10% and cut 90% of the features.
+# Surface/measure masks (sherds + plate, without rod/clamps/dial) legitimately occupy
+# 1.1-1.5% on 2026 wide-shot light-box captures when the thin grey plate is edge-on.
 KEPT_AREA_MIN = 0.02
+SURFACE_KEPT_AREA_MIN = 0.005
+
+
+def default_min_kept(masks_dir: Path) -> float:
+    """Return the default minimum kept-area fraction for a mask directory."""
+    masks_dir = Path(masks_dir)
+    if masks_dir.name in {"masks_measure", "masks_sherds", "masks_dial"}:
+        return SURFACE_KEPT_AREA_MIN
+    if masks_dir.parent.name == "masks" and masks_dir.name in {"colmap", "openmvs"}:
+        return SURFACE_KEPT_AREA_MIN
+    return KEPT_AREA_MIN
 
 
 def png_size(path):
@@ -135,14 +148,20 @@ def image_size(path):
         return None
 
 
-def load_mask(path):
-    """Boolean array, True where features are KEPT. None if no image library is present."""
+def load_mask_raw(path):
+    """Grayscale uint8 2D array from mask image, or None if Pillow is unavailable."""
     try:
         from PIL import Image
     except ImportError:
         return None
     with Image.open(path) as im:
-        return np.array(im.convert("L")) > 127
+        return np.asarray(im.convert("L"), dtype=np.uint8)
+
+
+def load_mask(path):
+    """Boolean array, True where features are KEPT. None if no image library is present."""
+    raw = load_mask_raw(path)
+    return None if raw is None else raw > 127
 
 
 def list_images(images_dir):
@@ -218,20 +237,26 @@ def check_naming(images, masks_dir, sample, naming="colmap"):
     return problems
 
 
-def check_content(images, masks_dir, sample, naming="colmap"):
-    """A mask that keeps everything, or almost nothing, is not doing the job asked of it."""
+def check_content(images, masks_dir, sample, naming="colmap", min_kept=None):
+    """A mask that keeps everything, almost nothing, or mid-values is not doing its job."""
     masks_dir = Path(masks_dir)
     rule = NAMING[naming]
+    min_kept = default_min_kept(masks_dir) if min_kept is None else float(min_kept)
+    print(f"  minimum kept area: {100*min_kept:.2f}%")
     kept = []
+    nonbinary = []
     for img in sample:
         path = masks_dir / rule["want"](img.name)
         if not path.exists():
             continue        # already reported by the naming check; do not crash on top of it
-        m = load_mask(path)
-        if m is None:
+        raw = load_mask_raw(path)
+        if raw is None:
             print("  (no PIL in this environment -- skipping the mask-content check)")
             return []
-        kept.append(float(m.mean()))
+        mid = int(((raw > 0) & (raw < 255)).sum())
+        if mid > 0:
+            nonbinary.append(f"{path.name} ({mid} px)")
+        kept.append(float((raw > 127).mean()))
     if not kept:
         return []
 
@@ -239,13 +264,22 @@ def check_content(images, masks_dir, sample, naming="colmap"):
     print(f"  masks keep {100*kept.mean():.1f}% of the frame on average "
           f"({100*kept.min():.1f}-{100*kept.max():.1f}%)")
     problems = []
+    if nonbinary:
+        detail = ", ".join(nonbinary[:3])
+        problems.append(
+            f"{len(nonbinary)} sampled mask(s) contain non-binary pixel values "
+            f"(not strictly 0/255): {detail}. Binarize before running COLMAP/OpenMVS.")
     if kept.max() > 0.999:
         problems.append("At least one mask is entirely white -- it removes nothing, which "
                         "is indistinguishable from not masking at all.")
-    if kept.min() < KEPT_AREA_MIN:
-        problems.append(f"At least one mask keeps only {100*kept.min():.1f}% of the frame. "
-                        "That is not isolating the object, it is deleting it -- look at "
-                        "the mask before running a reconstruction on it.")
+    if kept.min() == 0.0:
+        problems.append("At least one mask is completely empty (0.0% kept) -- it deletes "
+                        "the entire frame. Look at the mask before running reconstruction.")
+    elif kept.min() < min_kept:
+        problems.append(f"At least one mask keeps only {100*kept.min():.2f}% of the frame "
+                        f"(minimum {100*min_kept:.2f}%). That is not isolating the object, "
+                        "it is deleting it -- look at the mask before running a "
+                        "reconstruction on it.")
     return problems
 
 
@@ -322,6 +356,11 @@ def main():
                          "<image>.JPG.png. openmvs: <image>.mask.png, extension stripped.")
     ap.add_argument("--sample", type=int, default=12,
                     help="frames to open for the size/content/keypoint checks (0 = all)")
+    ap.add_argument("--min-kept", type=float, default=None,
+                    help="minimum kept-area fraction per sampled mask (default: 0.005 for "
+                         "surface/measure masks such as masks_measure, masks_sherds, "
+                         "masks_dial, masks/colmap, masks/openmvs; 0.02 for masks_object "
+                         "and other mask directories)")
     args = ap.parse_args()
 
     if not args.images.is_dir():
@@ -341,7 +380,8 @@ def main():
 
     print(f"\nmasks for {args.images.name}")
     problems = check_naming(images, args.masks, sample, args.naming)
-    problems += check_content(images, args.masks, sample, args.naming)
+    problems += check_content(images, args.masks, sample, args.naming,
+                              min_kept=args.min_kept)
     if args.database and args.database.exists():
         problems += check_effect(args.database, images, args.masks, sample, args.naming)
 

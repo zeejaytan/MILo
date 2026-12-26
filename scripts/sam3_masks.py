@@ -73,6 +73,7 @@ from pathlib import Path
 import numpy as np
 import torch
 from PIL import Image
+from scale_sidecar import plate_for_capture
 
 # Every prompt below was chosen by sweeping, not guessing, because the obvious word keeps
 # returning nothing: "pottery"/"ceramic"/"sherd" score ZERO, and so do "blue plate" and
@@ -144,6 +145,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--images", required=True, type=Path)
     ap.add_argument("--out", required=True, type=Path)
+    ap.add_argument("--capture", default="", help="DDMMYYYY/tree, for the season's reference plate")
     ap.add_argument("--model", default="facebook/sam3")
     ap.add_argument("--threshold", type=float, default=0.3)
     ap.add_argument("--seg-side", type=int, default=2000,
@@ -188,6 +190,10 @@ def main():
                          "do bleed onto the clamps -- check with sam3_prompt_diag.py "
                          "before turning it on.")
     args = ap.parse_args()
+    capture = args.capture or "/".join(args.images.parts[-2:])
+    plate = plate_for_capture(capture) or "blue"
+    base_prompts = ["gray metal plate"] if plate == "gray" else BASE_PROMPTS
+    print(f"  reference plate: {plate} ({', '.join(base_prompts)})")
 
     import cv2
     from transformers import Sam3Model, Sam3Processor
@@ -234,7 +240,7 @@ def main():
                                 device, args.threshold, (sh, sw))
         hardware, hd = union_mask(processor, model, vision_embeds, HARDWARE_PROMPTS,
                                   device, args.threshold, (sh, sw))
-        base_raw, bd = union_mask(processor, model, vision_embeds, BASE_PROMPTS,
+        base_raw, bd = union_mask(processor, model, vision_embeds, base_prompts,
                                   device, args.threshold, (sh, sw))
         table, td = union_mask(processor, model, vision_embeds, TURNTABLE_PROMPTS,
                                device, args.threshold, (sh, sw))
@@ -263,7 +269,7 @@ def main():
             cv2.imwrite(str(dirs[name] / (path.name + ".png")), out)
 
         n_sherd = sum(v["instances"] for v in sd.values())
-        rows.append(dict(frame=path.name, sherd_instances=n_sherd,
+        rows.append(dict(frame=path.name, reference_plate=plate, sherd_instances=n_sherd,
                          sherd_best=max(v["best"] for v in sd.values()),
                          sherd_coverage=round(float(sherds.mean()), 4),
                          object_coverage=round(float(obj.mean()), 4),

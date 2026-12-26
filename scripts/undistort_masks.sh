@@ -126,6 +126,8 @@ echo "  wrote $NUND masks to $OUT/colmap (COLMAP) and $OUT/openmvs (OpenMVS)"
 # cannot find -- it just runs unmasked and exits 0. Validating only the COLMAP set would
 # leave the riskier half of this script unguarded.
 python "$REPO/scripts/check_masks.py" --naming colmap \
+    --min-kept "${MIN_KEPT_AREA:-0.005}" \
     --images "$DENSE/images" --masks "$OUT/colmap" || exit 1
 python "$REPO/scripts/check_masks.py" --naming openmvs \
+    --min-kept "${MIN_KEPT_AREA:-0.005}" \
     --images "$DENSE/images" --masks "$OUT/openmvs" || exit 1

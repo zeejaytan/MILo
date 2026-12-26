@@ -1,4 +1,4 @@
-"""Measure the blue base plate in a reconstruction, and refuse if it cannot be trusted.
+"""Measure the reference plate in a reconstruction, and refuse if it cannot be trusted.
 
 The base is the only physical scale in these captures: its TOP FACE is a known 13 x 19 cm
 (the conservator's record says "Top of the tree base (blue metal base) = 13x19cm" -- top,
@@ -11,6 +11,8 @@ dominate any fit. The rendered selection made it obvious and the numbers never d
 aspect ratios of 1.66, 1.95, 2.50 against a true 1.462, and scale factors disagreeing by
 13-29%. SAM 3 prompted with "blue board" finds exactly ONE region at 0.94 confidence and no
 knobs, so the isolation is done semantically and the geometry is only asked to measure.
+For captures with a gray plate, use the gray metal plate prompt and let the same
+multi-view vote select from the full cloud, without a colour prefilter.
 
 WHAT MAKES THE ANSWER CHECKABLE. A rectangle of known proportions is self-validating: the
 long and short edges give two independent scale factors, and they can only agree if the
@@ -39,16 +41,20 @@ that catches a duplicated plate.
 
 Usage:
     python measure_base.py --dense <dense_workspace> --cloud <fused .ply> \\
-        --out <dir> [--views 24] [--dense-only] [--write-measurement-env]
+        --out <dir> [--plate gray] [--views 24] [--dense-only] [--write-measurement-env]
 """
 import argparse
 import json
+import os
 import struct
+import subprocess
 import sys
+from functools import cache
 from pathlib import Path
 
 import numpy as np
 from PIL import Image
+from scale_sidecar import plate_for_capture
 
 LONG_MM, SHORT_MM = 190.0, 130.0          # top face of the base, from the record
 TRUE_ASPECT = LONG_MM / SHORT_MM          # 1.4615
@@ -130,59 +136,123 @@ def read_points3D(path):
     return np.asarray(xyz), np.asarray(rgb, np.uint8)
 
 
-def measure_cloud(tag, xyz, rgb, cams, imgs, args, model, proc, dev, cv2, torch):
-    """Isolate the blue plate in one cloud and measure its top face.
+def fuse_reference_depth(args, cams, imgs, mask_for_image):
+    """Fuse only plate pixels from existing depth maps into the scale report directory."""
+    mask_dir = args.out / "plate_masks"
+    mask_dir.mkdir()
+    detections = 0
+    for index, im in enumerate(imgs, 1):
+        mask = mask_for_image(im["name"])
+        if mask is None:
+            # Missing masks mean unmasked fusion in COLMAP. A missed view must be black.
+            cam = cams[im["cam"]]
+            mask = np.zeros((cam["h"], cam["w"]), dtype=np.uint8)
+        else:
+            detections += 1
+        path = mask_dir / (im["name"] + ".png")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        Image.fromarray(mask * 255).save(path)
+        if index % 16 == 0:
+            print(f"  plate masks {index}/{len(imgs)} ({detections} detections)", flush=True)
+    print(f"  plate detected in {detections}/{len(imgs)} depth-map views", flush=True)
+    output = args.out / "plate_fused.ply"
+    subprocess.run([
+        str(args.fuse_saved_depth), "stereo_fusion", "--workspace_path", str(args.dense),
+        "--workspace_format", "COLMAP", "--input_type", "geometric",
+        "--output_path", str(output), "--StereoFusion.mask_path", str(mask_dir),
+        "--StereoFusion.cache_size", "8", "--StereoFusion.num_threads",
+        os.environ.get("SLURM_CPUS_PER_TASK", "8"),
+    ], check=True)
+    return output
+
+
+def gray_top_face(points, rig_center):
+    """Select the major plane nearest the sherds from parallel plate and dial surfaces."""
+    rng = np.random.default_rng(0)
+    sample = points[rng.choice(len(points), min(len(points), 8000), replace=False)]
+    center = np.median(sample, axis=0)
+    _, _, axes = np.linalg.svd(sample - center, full_matrices=False)
+    axis = axes[-1]
+    if axis @ (rig_center - center) < 0:
+        axis = -axis
+    span = np.linalg.norm(np.percentile(sample, 98, axis=0) - np.percentile(sample, 2, axis=0))
+    tolerance = 0.004 * span
+    minimum_support = max(50, int(0.10 * len(sample)))
+    planes = []
+    remaining = sample - center
+    for _ in range(3):
+        if len(remaining) < minimum_support:
+            break
+        triangles = remaining[rng.integers(len(remaining), size=(192, 3))]
+        normals = np.cross(triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0])
+        lengths = np.linalg.norm(normals, axis=1)
+        nonzero = lengths > 0
+        normals = normals[nonzero] / lengths[nonzero, None]
+        offsets = np.einsum("ij,ij->i", normals, triangles[nonzero, 0])
+        aligned = np.abs(normals @ axis) >= np.cos(np.deg2rad(20))
+        normals, offsets = normals[aligned], offsets[aligned]
+        if not len(normals):
+            break
+        inliers = np.abs(remaining @ normals.T - offsets) < tolerance
+        best = np.argmax(inliers.sum(axis=0))
+        support = inliers[:, best]
+        if support.sum() < minimum_support:
+            break
+        plane_points = remaining[support]
+        anchor = plane_points.mean(axis=0)
+        _, _, plane_axes = np.linalg.svd(plane_points - anchor, full_matrices=False)
+        normal = plane_axes[-1]
+        height = (anchor @ normal) / (axis @ normal)
+        planes.append((height, anchor, normal))
+        remaining = remaining[~support]
+    if not planes:
+        return None
+    height, anchor, normal = max(planes, key=lambda plane: plane[0])
+    print(f"  {len(planes)} supported plane(s); selected rig-facing surface at {height:.5f} units")
+    if normal @ axis < 0:
+        normal = -normal
+    return np.abs((points - center - anchor) @ normal) < tolerance, normal
+
+
+def measure_cloud(tag, xyz, rgb, cams, imgs, args, mask_for_image, cv2, rig_center):
+    """Isolate the reference plate in one cloud and measure its top face.
 
     Returns None when the cloud cannot support a measurement at all, so that the other
     cloud still gets its turn rather than the whole job stopping.
     """
     print("\n=== %s cloud: %s points ===" % (tag.upper(), format(len(xyz), ",")))
-    r, g, b = rgb[:, 0].astype(int), rgb[:, 1].astype(int), rgb[:, 2].astype(int)
-    cand = np.where((b > r + 8) & (b > 30))[0]
-    print("  loose blue candidates: %s (SAM 3 decides which are the plate)"
-          % format(len(cand), ","))
-    floor = 5000 if tag == "dense" else 300      # a sparse cloud is 50-100x smaller
-    if len(cand) < floor:
-        print("  too few blue candidates (%d < %d) -- skipping this cloud" % (len(cand), floor))
-        return None
+    if args.plate == "blue":
+        r, b = rgb[:, 0].astype(int), rgb[:, 2].astype(int)
+        cand = np.flatnonzero((b > r + 8) & (b > 30))
+        print(f"  loose blue candidates: {len(cand):,}")
+        floor = 5000 if tag == "dense" else 300
+        if len(cand) < floor:
+            print(f"  too few blue candidates ({len(cand)} < {floor}) -- skipping this cloud")
+            return None
+    else:
+        cand = slice(None)
+        print("  full cloud eligible for gray-plate voting")
 
-    step = max(1, len(imgs) // args.views)
-    chosen = imgs[::step][:args.views]
-    inside = np.zeros(len(cand), np.int32)
-    seen = np.zeros(len(cand), np.int32)
     P = xyz[cand]
+    inside = np.zeros(len(P), np.int32)
+    seen = np.zeros(len(P), np.int32)
+    detected = 0
 
-    for k, im in enumerate(chosen):
-        fp = args.dense / "images" / im["name"]
-        if not fp.exists():
+    for k, im in enumerate(imgs, 1):
+        mask = mask_for_image(im["name"])
+        if mask is None:
             continue
-        pil = Image.open(fp).convert("RGB")
-        W, H = pil.size
-        small = pil.copy()
-        small.thumbnail((args.seg_side, args.seg_side))
-        inputs = proc(images=small, text="blue board", return_tensors="pt").to(dev)
-        with torch.inference_mode():
-            out = model(**inputs)
-        res = proc.post_process_instance_segmentation(
-            out, threshold=0.3, mask_threshold=0.5,
-            target_sizes=[(small.size[1], small.size[0])])[0]
-        m = res.get("masks")
-        if m is None or not len(m):
-            continue
-        mm = m.detach().cpu().numpy()
-        if mm.ndim == 4:
-            mm = mm[:, 0]
-        mask = np.any(mm > 0.5, axis=0)
-        mask = cv2.resize(mask.astype(np.uint8), (W, H), interpolation=cv2.INTER_NEAREST)
-
+        detected += 1
+        H, W = mask.shape
         px, ok = project(P, im, cams[im["cam"]])
         u = np.round(px[:, 0]).astype(int)
         v = np.round(px[:, 1]).astype(int)
         vis = ok & (u >= 0) & (u < W) & (v >= 0) & (v < H)
         seen += vis
         inside[vis] += mask[v[vis], u[vis]] > 0
-        if (k + 1) % 8 == 0:
-            print("  %d/%d views" % (k + 1, len(chosen)), flush=True)
+        if k % 8 == 0:
+            print(f"  {k}/{len(imgs)} views", flush=True)
+    print(f"  plate detected in {detected}/{len(imgs)} sampled views")
 
     ratio = np.divide(inside, np.maximum(seen, 1))
     keep = (seen >= 4) & (ratio >= args.vote)
@@ -194,17 +264,28 @@ def measure_cloud(tag, xyz, rgb, cams, imgs, args, model, proc, dev, cv2, torch)
 
     # The plate is a tapered solid and the record's 190 x 130 is the TOP face, so the face
     # has to be chosen rather than averaged over.
-    ctr = B.mean(0)
-    _, _, Vt = np.linalg.svd(B - ctr, full_matrices=False)
-    n = Vt[2]
-    rig_dir = xyz.mean(0) - ctr
-    if n @ rig_dir < 0:
-        n = -n
-    d = (B - ctr) @ n
-    top = np.percentile(d, 97)
-    face = B[d > top - 0.12 * (d.max() - d.min())]
-    if len(face) < (1000 if tag == "dense" else 80):
-        face = B[d > np.percentile(d, 80)]
+    if args.plate == "gray":
+        found = gray_top_face(B, rig_center)
+        if found is None:
+            print("  no supported plate plane")
+            return None
+        on_face, n = found
+        face = B[on_face]
+        if len(face) < (1000 if tag == "dense" else 80):
+            print("  too few points on the rig-facing plane")
+            return None
+        _, _, Vt = np.linalg.svd(face - face.mean(0), full_matrices=False)
+    else:
+        ctr = B.mean(0)
+        _, _, Vt = np.linalg.svd(B - ctr, full_matrices=False)
+        n = Vt[2]
+        if n @ (xyz.mean(0) - ctr) < 0:
+            n = -n
+        d = (B - ctr) @ n
+        top = np.percentile(d, 97)
+        face = B[d > top - 0.12 * (d.max() - d.min())]
+        if len(face) < (1000 if tag == "dense" else 80):
+            face = B[d > np.percentile(d, 80)]
 
     e1 = Vt[0] - (Vt[0] @ n) * n
     e1 /= np.linalg.norm(e1)
@@ -230,12 +311,15 @@ def measure_cloud(tag, xyz, rgb, cams, imgs, args, model, proc, dev, cv2, torch)
     # selection nobody had looked at.
     from look_at_cloud import render, basis
     vis_rgb = rgb.copy()
-    vis_rgb[cand[keep]] = [255, 40, 40]
+    selected = np.flatnonzero(keep) if args.plate == "gray" else cand[keep]
+    vis_rgb[selected] = [255, 40, 40]
+    if args.plate == "gray":
+        vis_rgb[selected[on_face]] = [40, 240, 100]
     for nm, dirn in (("side", (0, 1, 0)), ("face", tuple(n))):
         Bb = basis(dirn)
         q = xyz @ Bb.T
-        c = np.median(q[cand[keep]][:, :2], axis=0)
-        e = float(np.ptp(q[cand[keep]][:, :2], axis=0).max()) * 2.0
+        c = np.median(q[selected, :2], axis=0)
+        e = float(np.ptp(q[selected, :2], axis=0).max()) * 2.0
         img, _, _ = render(xyz, vis_rgb, dirn, 1200, centre=c, extent=e, point_px=1)
         Image.fromarray(img).save(args.out / ("base_%s_%s.png" % (tag, nm)))
 
@@ -256,24 +340,84 @@ def main():
     ap.add_argument("--views", type=int, default=24)
     ap.add_argument("--vote", type=float, default=0.6)
     ap.add_argument("--seg-side", type=int, default=1600)
+    ap.add_argument("--capture", default="", help="DDMMYYYY/tree, for the season's reference plate")
+    ap.add_argument("--plate", choices=("blue", "gray"),
+                    help="reference appearance if the capture season is unspecified")
+    ap.add_argument("--fuse-saved-depth", type=Path, metavar="COLMAP",
+                    help="make a gray-plate-only cloud from existing geometric depth maps")
+    ap.add_argument("--reuse-plate-depth", type=Path, metavar="REPORT_DIR",
+                    help="read a previous gray plate fusion and masks without running SAM 3 again")
     ap.add_argument("--dense-only", action="store_true",
                     help="skip the sparse cross-check. Not recommended: that check is what "
                          "catches a dense cloud that has built the plate twice.")
     ap.add_argument("--write-measurement-env", action="store_true")
     args = ap.parse_args()
+    if not args.capture and args.dense.parent.name == "work_colmap_openmvs":
+        args.capture = "/".join(args.dense.parent.parent.parts[-2:])
+    expected = plate_for_capture(args.capture)
+    if expected and args.plate and args.plate != expected:
+        ap.error(f"{args.capture} uses the {expected} plate")
+    args.plate = expected or args.plate or "blue"
+    if args.views < 1:
+        ap.error("--views must be positive")
+    if (args.fuse_saved_depth or args.reuse_plate_depth) and args.plate != "gray":
+        ap.error("plate-depth options require --plate gray")
+    if args.fuse_saved_depth and args.reuse_plate_depth:
+        ap.error("choose either --fuse-saved-depth or --reuse-plate-depth")
 
     import cv2
-    import torch
-    from transformers import Sam3Model, Sam3Processor
 
     args.out.mkdir(parents=True, exist_ok=True)
     cams = read_cameras(args.dense / "sparse" / "cameras.bin")
     imgs = read_images(args.dense / "sparse" / "images.bin")
     print("model: %d views, %d camera(s)" % (len(imgs), len(cams)))
 
-    dev = "cuda" if torch.cuda.is_available() else "cpu"
-    model = Sam3Model.from_pretrained("facebook/sam3").to(dev).eval()
-    proc = Sam3Processor.from_pretrained("facebook/sam3")
+    if not args.reuse_plate_depth:
+        import torch
+        from transformers import Sam3Model, Sam3Processor
+
+        dev = "cuda" if torch.cuda.is_available() else "cpu"
+        model = Sam3Model.from_pretrained("facebook/sam3").to(dev).eval()
+        proc = Sam3Processor.from_pretrained("facebook/sam3")
+
+    if args.plate == "gray":
+        imgs.sort(key=lambda im: im["name"])
+        indices = np.linspace(0, len(imgs) - 1, min(len(imgs), args.views), dtype=int)
+        sampled = [imgs[i] for i in indices]
+    else:
+        step = max(1, len(imgs) // args.views)
+        sampled = imgs[::step][:args.views]
+    prompt = "gray metal plate" if args.plate == "gray" else "blue board"
+    print(f"reference prompt: {prompt!r}")
+
+    @cache
+    def mask_for_image(name):
+        if args.reuse_plate_depth:
+            path = args.reuse_plate_depth / "plate_masks" / (name + ".png")
+            with Image.open(path) as source:
+                mask = np.array(source.convert("L"))
+            return mask if mask.any() else None
+        path = args.dense / "images" / name
+        if not path.exists():
+            return None
+        with Image.open(path) as source:
+            small = source.convert("RGB")
+        width, height = small.size
+        small.thumbnail((args.seg_side, args.seg_side))
+        inputs = proc(images=small, text=prompt, return_tensors="pt").to(dev)
+        with torch.inference_mode():
+            outputs = model(**inputs)
+        result = proc.post_process_instance_segmentation(
+            outputs, threshold=0.3, mask_threshold=0.5,
+            target_sizes=[(small.height, small.width)])[0]
+        masks = result.get("masks")
+        if masks is None or not len(masks):
+            return None
+        masks = masks.detach().cpu().numpy()
+        if masks.ndim == 4:
+            masks = masks[:, 0]
+        mask = np.any(masks > 0.5, axis=0)
+        return cv2.resize(mask.astype(np.uint8), (width, height), interpolation=cv2.INTER_NEAREST)
 
     # BOTH CLOUDS, and the comparison is the point. They describe the same plate, in the
     # same coordinate frame, by two different routes: sparse keeps only points that many
@@ -284,16 +428,24 @@ def main():
     # while the sparse model had one. Measuring the dense cloud alone reported a bad aspect
     # ratio and left the cause invisible.
     xyz_d, rgb_d = read_ply_xyzrgb(args.cloud)
+    rig_center = xyz_d.mean(0)
+    cloud = args.cloud
+    if args.fuse_saved_depth:
+        cloud = fuse_reference_depth(args, cams, imgs, mask_for_image)
+    elif args.reuse_plate_depth:
+        cloud = args.reuse_plate_depth / "plate_fused.ply"
+    if cloud != args.cloud:
+        xyz_d, rgb_d = read_ply_xyzrgb(cloud)
     results = []
-    r = measure_cloud("dense", xyz_d, rgb_d, cams, imgs, args, model, proc, dev, cv2, torch)
+    r = measure_cloud("dense", xyz_d, rgb_d, cams, sampled, args, mask_for_image, cv2, rig_center)
     if r:
         results.append(r)
     if not args.dense_only:
         pts = args.dense / "sparse" / "points3D.bin"
         if pts.exists():
             xyz_s, rgb_s = read_points3D(pts)
-            r = measure_cloud("sparse", xyz_s, rgb_s, cams, imgs, args, model, proc, dev,
-                              cv2, torch)
+            r = measure_cloud("sparse", xyz_s, rgb_s, cams, sampled, args, mask_for_image,
+                              cv2, rig_center)
             if r:
                 results.append(r)
         else:
@@ -335,7 +487,11 @@ def main():
     # the more trustworthy cloud for WHERE a thing is, but not for how big a low-texture
     # flat thing is, because it only carries points around its rim.
     chosen = min(ok, key=lambda r: r["disagreement"]) if ok else None
-    out = dict(measurements=results, cross_cloud_disagreement=cross,
+    cross_rejected = args.plate == "gray" and len(ok) == 2 and cross > 0.03
+    if cross_rejected:
+        chosen = None
+    out = dict(reference=args.plate, capture=args.capture, dense_source=str(cloud), measurements=results,
+               cross_cloud_disagreement=cross,
                chosen=(chosen["cloud"] if chosen else None), accepted=bool(chosen))
     if chosen:
         out.update({k: v for k, v in chosen.items() if k != "cloud"})
@@ -344,7 +500,10 @@ def main():
           % args.out)
 
     if not chosen:
-        print("\n  REJECTED: neither cloud produced a plate that passes its own checks.")
+        if cross_rejected:
+            print("\n  REJECTED: individually plausible fits disagree between the two clouds.")
+        else:
+            print("\n  REJECTED: neither cloud produced a plate that passes its own checks.")
         print("  A wrong scale is worse than no scale -- nothing downstream would reveal it.")
         return 1
     if len(ok) == 1 and len(results) == 2:

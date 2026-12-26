@@ -10,9 +10,9 @@
 #   2  sfm    reconstruct       features + matching + incremental mapper + undistort,
 #                               with the masks, then the TURNTABLE GATE
 #   3  mvs    dense_from_model  OpenMVS dense cloud + mesh + refined mesh    (1 mesh)
-#   4  scale  scale_from_board  metric scale: marker board where one exists,
-#             / measure_base    otherwise the blue base plate               (0 meshes)
+#   4  scale  measure_base      blue plate for 2025, grey plate for 2026
 #   5  mesh   colmap_mesh       COLMAP patch-match + fusion + delaunay + poisson (2)
+#                                the plate job waits for these surfaces before scaling
 #   6  milo   milo_prepare      MILo dataset + training + mesh extraction   (1 mesh)
 #
 # WHY MASKING IS UNCONDITIONAL. On A02 it was the difference between a folded solve and a
@@ -82,6 +82,7 @@ fi
 
 MILO=/data/gpfs/projects/punim2657/MILo
 REPO=$MILO/repo
+PIPELINE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 IMAGES="/data/gpfs/projects/punim2657/Rabati2025/$CAPTURE"
 # SfM uses masks_measure by default (sherds + asymmetric blue base plate only).
 # On A01 (job 37504704), masks_object kept the repeating clamp tree and 36-tick
@@ -98,19 +99,33 @@ N=$(find "$IMAGES" -maxdepth 1 -iname '*.jpg' | wc -l)
 echo "$CAPTURE: $N photographs"
 [[ "$N" -ge 20 ]] || { echo "Only $N photographs -- that is not a tree." >&2; exit 1; }
 
-# Spartan's clone is pull-only. A dirty checkout silently blocks the pull, and a job then
-# runs an OLD script while reporting success -- which is exactly how a masked run of A02
-# came back with no masks applied at all.
-cd "$REPO"
-if [[ -n "$(git status --porcelain -- slurm scripts 2>/dev/null)" ]]; then
-    echo "The Spartan checkout has local modifications under slurm/ or scripts/." >&2
-    echo "It is pull-only: commit on the laptop and pull here. Refusing to submit," >&2
-    echo "because a blocked pull means these jobs would run stale code." >&2
-    git status --short -- slurm scripts >&2
-    exit 1
+# The checkout is read-only here. A staged release carries checksums and an explicit
+# baseline for the stages it still reads from the checkout.
+if [[ "$PIPELINE" == "$REPO" ]]; then
+    if [[ -n "$(git -C "$REPO" status --porcelain -- slurm scripts)" ]]; then
+        echo "The Spartan checkout has local modifications under slurm/ or scripts/." >&2
+        exit 1
+    fi
+    branch=$(git -C "$REPO" symbolic-ref --short HEAD)
+    git -C "$REPO" fetch -q origin "$branch"
+    if [[ "$(git -C "$REPO" rev-parse HEAD)" != "$(git -C "$REPO" rev-parse FETCH_HEAD)" ]]; then
+        echo "Spartan's checkout differs from the fetched branch. Use a verified staged release." >&2
+        exit 1
+    fi
+    echo "  repo at $(git -C "$REPO" log --oneline -1)"
+else
+    (cd "$PIPELINE"; sha256sum -c FILES.sha256)
+    baseline=$(<"$PIPELINE/PIPELINE_BASELINE")
+    git -C "$REPO" diff --quiet "$baseline" -- slurm/reconstruct_group.slurm \
+        slurm/dense_from_model.slurm slurm/colmap_mesh.slurm slurm/milo_prepare.slurm || {
+        echo "The staged release's reconstruction stages differ from the checkout." >&2
+        exit 1
+    }
 fi
-git pull --ff-only >/dev/null 2>&1 || { echo "git pull --ff-only failed." >&2; exit 1; }
-echo "  repo at $(git log --oneline -1)"
+
+PLATE_REFERENCE=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PIPELINE/scripts" python3 -c \
+    'import sys; from scale_sidecar import plate_for_capture; print(plate_for_capture(sys.argv[1]) or "")' \
+    "$CAPTURE")
 
 cd "$MILO"
 WORK="$IMAGES/work_colmap_openmvs"
@@ -156,7 +171,7 @@ elif [[ "$UNMASKED" == 1 ]]; then
     echo "  1. masks          SKIPPED (--unmasked; for baseline comparison only)"
     MASK_EXPORT=""
 else
-    J_MASK=$(sbatch --parsable "$REPO/slurm/sam3_masks.slurm" "$CAPTURE")
+    J_MASK=$(MILO_REPO="$PIPELINE" sbatch --parsable "$PIPELINE/slurm/sam3_masks.slurm" "$CAPTURE")
     echo "  1. masks          $J_MASK"
     DEP="--dependency=afterok:$J_MASK"
     MASK_EXPORT=",MASK_PATH=$MASKS"
@@ -186,20 +201,31 @@ else
     DEP_MVS=""
 fi
 
+# ---- 5. COLMAP surfaces ---------------------------------------------------------------
+if [[ "$FROM" -le 5 ]]; then
+    J_COL=$(sbatch --parsable $DEP_MVS "$REPO/slurm/colmap_mesh.slurm" "$CAPTURE" "dense_$TAG")
+    echo "  5. COLMAP meshes  $J_COL   (2 meshes)"
+    SCALE_DEP="--dependency=afterok:$J_COL"
+else
+    echo "  5. COLMAP meshes  SKIPPED (--from $FROM_STAGE)"
+    SCALE_DEP="$DEP_MVS"
+fi
+
 # ---- 4. metric scale ----------------------------------------------------------------
-# TWO RULERS, and the better one is preferred where it exists.
+# 2025 and 2026 use their season's plate. The marker board remains an independent reference.
 #
 # THE MARKER BOARD (03072025/N01 onwards). 16 coded targets on a printed 40 mm lattice,
 # fitted over every registered camera. Its pitch is recovered to +/-0.036%, about sixty
 # times tighter than the base plate's own internal disagreement, and every target is a
 # genuine multi-view detection rather than a mouse click.
 #
-# THE BLUE BASE PLATE (everything before that). Four clicked corners of a 190 x 130 mm
+# THE BLUE BASE PLATE (2025). Four clicked corners of a 190 x 130 mm
 # face. Two things are now known about it, both found by looking rather than by inferring:
 # the plate is a shallow TRAY WITH A RAISED RIM, so the reconstructed outer envelope is
 # not the 190 x 130 face and reads about 5% large; and one of the four Metashape points is
 # ~4.5 mm out of place. It is a usable ruler and the only one most captures have -- but it
-# is the fallback, not the reference. See docs/notes/2026-08-22-turntable-markers.md.
+# was checked against the board. See docs/notes/2026-08-22-turntable-markers.md.
+# THE GREY METAL PLATE (2026). Same declared dimensions, fitted to its raised top face.
 #
 # BEST EFFORT, NEVER SILENT, either way. measure_base.py refuses unless the fitted top
 # face has the base's 1.462 aspect ratio AND both edges agree within 2%; scale_mesh.py
@@ -208,7 +234,14 @@ fi
 # reveals it, and every measurement taken from all four meshes would inherit it.
 BOARD_REF="$REPO/docs/reference/turntable-board-${CAPTURE//\//-}.json"
 if [[ "$FROM" -le 4 ]]; then
-    if [[ -f "$BOARD_REF" ]]; then
+    if [[ -n "$PLATE_REFERENCE" ]]; then
+        # With the surfaces complete the scale job can use the 2026 depth maps and write
+        # millimetre copies for both reconstruction methods in one place.
+        J_SCALE=$(MILO_REPO="$PIPELINE" PLATE_REFERENCE="$PLATE_REFERENCE" \
+            APPLY_PLATE_SCALE=1 MEASUREMENT_WRITE_ENV=0 sbatch --parsable \
+            ${SCALE_DEP:+$SCALE_DEP} "$PIPELINE/slurm/measure_base.slurm" "$CAPTURE" "dense_$TAG")
+        echo "  4. scale (plate)  $J_SCALE   $PLATE_REFERENCE reference"
+    elif [[ -f "$BOARD_REF" ]]; then
         J_SCALE=$(sbatch --parsable $DEP_MVS \
             --job-name=scale-board --partition=sapphire --ntasks=1 --cpus-per-task=8 \
             --mem=64G --time=1:00:00 --output="$MILO/logs/scale_board_%j.log" \
@@ -218,19 +251,11 @@ if [[ "$FROM" -le 4 ]]; then
         J_SCALE=$(sbatch --parsable $DEP_MVS \
             --job-name=measure-base --partition=sapphire --ntasks=1 --cpus-per-task=16 \
             --mem=128G --time=3:00:00 --output="$MILO/logs/measure_base_%j.log" \
-            "$REPO/slurm/measure_base.slurm" "$CAPTURE" "dense_$TAG")
+            --export="ALL,MILO_REPO=$PIPELINE" "$PIPELINE/slurm/measure_base.slurm" "$CAPTURE" "dense_$TAG")
         echo "  4. scale (plate)  $J_SCALE   no board reference for $CAPTURE"
     fi
 else
     echo "  4. scale          SKIPPED (--from $FROM_STAGE)"
-fi
-
-if [[ "$FROM" -le 5 ]]; then
-    J_COL=$(sbatch --parsable $DEP_MVS \
-        "$REPO/slurm/colmap_mesh.slurm" "$CAPTURE" "dense_$TAG")
-    echo "  5. COLMAP meshes  $J_COL   (2 meshes)"
-else
-    echo "  5. COLMAP meshes  SKIPPED (--from $FROM_STAGE)"
 fi
 
 if [[ "$NO_MILO" == 0 && "$FROM" -le 6 ]]; then

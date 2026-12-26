@@ -22,6 +22,7 @@ Usage:
 """
 import argparse
 import json
+import math
 import shutil
 import sys
 from datetime import datetime, timezone
@@ -30,8 +31,8 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from scale_sidecar import (BOARD, PLATE, PRESENT, SOURCE_CAVEAT, UNREADABLE,  # noqa: E402
-                           sidecar_path, sidecar_state)
+from scale_sidecar import (BOARD, GREY_PLATE, PLATE, PRESENT, SOURCE_CAVEAT,  # noqa: E402
+                           UNREADABLE, plate_for_capture, sidecar_path, sidecar_state)
 
 MARKER = "comment units:"
 
@@ -47,10 +48,11 @@ def read_header(path):
         return raw, f.tell()
 
 
-def plate_provenance(m, factor):
-    """Header lines and sidecar fields for a scale taken from the blue base plate."""
+def plate_provenance(m, reference):
+    """Header lines and sidecar fields for a scale taken from the reference plate."""
+    source = GREY_PLATE if reference == "gray" else PLATE
     note = [
-        "comment scale_source: top face of the blue metal base, 190 x 130 mm",
+        f"comment scale_source: top face of the {source}, 190 x 130 mm",
         f"comment scale_long_edge: {m['mm_per_unit_long']:.4f} mm/unit",
         f"comment scale_short_edge: {m['mm_per_unit_short']:.4f} mm/unit",
         f"comment scale_edge_disagreement: {100*m['disagreement']:.2f} percent",
@@ -60,7 +62,7 @@ def plate_provenance(m, factor):
         "comment scale_caveat: figure until the physical plate is measured with calipers",
     ]
     side = dict(
-        source="blue base top face 190x130 mm", measured=m,
+        source=f"{source} top face 190x130 mm", measured=m,
         # The reference used to be unchecked -- 190x130 mm was the conservator's
         # record and nothing had ever tested it. The turntable marker board now has:
         # 16 machine-detected targets on a printed 40 mm lattice reach the plate's
@@ -68,8 +70,9 @@ def plate_provenance(m, factor):
         # The short edge is still unchecked, because the Metashape point that would
         # have checked it is the one found to be misplaced. This factor is the mean of
         # both edges, so half its reference is now verified and half is not.
-        caveat=SOURCE_CAVEAT[PLATE],
-        reference_check="turntable board, docs/reference/turntable-board-03072025-N01.json")
+        caveat=SOURCE_CAVEAT[source],
+        reference_check=("turntable board, docs/reference/turntable-board-03072025-N01.json"
+                         if reference == "blue" else None))
     return note, side
 
 
@@ -172,7 +175,7 @@ def main():
     args = ap.parse_args()
 
     if bool(args.measurement) == bool(args.board_reference):
-        sys.exit("Give exactly one of --measurement (blue plate) or --board-reference "
+        sys.exit("Give exactly one of --measurement (reference plate) or --board-reference "
                  "(turntable marker board).")
 
     if args.measurement:
@@ -180,10 +183,20 @@ def main():
         if not m.get("accepted"):
             sys.exit("That measurement was REJECTED. Refusing to scale by a factor its "
                      "own checks did not accept.")
+        reference = m.get("reference", "blue")
+        expected = plate_for_capture(args.capture)
+        if reference not in ("blue", "gray") or (expected and reference != expected):
+            sys.exit(f"{args.capture}: the {reference!r} measurement does not match the season's "
+                     f"{expected!r} plate.")
+        if m.get("capture") and args.capture and m["capture"] != args.capture:
+            sys.exit(f"{args.measurement} belongs to {m['capture']}, not {args.capture}.")
         factor = 0.5 * (m["mm_per_unit_long"] + m["mm_per_unit_short"])
-        note, side_extra = plate_provenance(m, factor)
+        note, side_extra = plate_provenance(m, reference)
+        side_extra["reference"] = str(args.measurement)
     else:
         factor, note, side_extra = board_factor(args.board_reference, args.model)
+    if not math.isfinite(factor) or factor <= 0:
+        sys.exit("The millimetre factor must be positive and finite.")
 
     raw, offset = read_header(args.mesh)
     header = raw.decode("ascii", errors="replace")
@@ -221,6 +234,8 @@ def main():
     # Vertex layout: x,y,z are the first three properties of the vertex element in every
     # file this pipeline produces, but check rather than assume.
     lines = header.splitlines()
+    if "format binary_little_endian 1.0" not in lines:
+        sys.exit(f"{args.mesh.name}: expected little-endian binary PLY.")
     in_vertex, props, nvert = False, [], 0
     for l in lines:
         w = l.split()
@@ -234,12 +249,15 @@ def main():
             props.append((w[1], w[2]))
     if [p[1] for p in props[:3]] != ["x", "y", "z"]:
         sys.exit(f"Unexpected vertex layout {[p[1] for p in props[:3]]}; refusing to guess.")
-    if props[0][0] not in ("float", "float32"):
-        sys.exit(f"x is {props[0][0]}, expected float32; refusing to guess.")
+    if nvert <= 0 or any(kind not in ("float", "float32") for kind, _ in props[:3]):
+        sys.exit("Expected a populated vertex element with float32 XYZ coordinates.")
 
     size = {"float": 4, "float32": 4, "double": 8, "uchar": 1, "uint8": 1, "char": 1,
             "int": 4, "int32": 4, "uint": 4, "short": 2, "ushort": 2}
     stride = sum(size.get(t, 4) for t, _ in props)
+    side = sidecar_path(args.out)
+    if args.out.exists() or side.exists():
+        sys.exit(f"Output already exists: {args.out} or {side}.")
 
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
     note = [f"{MARKER} millimetres",
@@ -254,7 +272,7 @@ def main():
 
     print(f"  {args.mesh.name}: {nvert:,} vertices, stride {stride} B, x{factor:.3f} mm/unit")
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    with open(args.mesh, "rb") as fi, open(args.out, "wb") as fo:
+    with open(args.mesh, "rb") as fi, open(args.out, "xb") as fo:
         fi.seek(offset)
         fo.write(new_header.encode("ascii"))
         # Stream it: these meshes reach 200 MB and there is no reason to hold one in memory.
@@ -271,11 +289,9 @@ def main():
             left -= n
         shutil.copyfileobj(fi, fo)          # faces and anything after, untouched
 
-    side = args.out.with_suffix(".scale.json")
-    side.write_text(json.dumps(dict(
-        units="millimetres", mm_per_unit=factor,
-        capture=args.capture, method=args.method, scaled_at=stamp, **side_extra),
-        indent=2))
+    with side.open("x") as stream:
+        json.dump(dict(units="millimetres", mm_per_unit=factor, capture=args.capture,
+                       method=args.method, scaled_at=stamp, **side_extra), stream, indent=2)
     print(f"  wrote {args.out.name} and {side.name}")
 
 
