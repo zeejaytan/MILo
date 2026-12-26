@@ -261,6 +261,7 @@ if [[ "$HAVE_FEATURES" -lt "$N" ]]; then
         --ImageReader.single_camera 1 \
         "${MASK_ARGS[@]}" \
         --FeatureExtraction.use_gpu 1 \
+        --FeatureExtraction.num_threads "${SLURM_CPUS_PER_TASK:-8}" \
         --FeatureExtraction.max_image_size "$MAX_IMG" \
         --SiftExtraction.max_num_features "$MAX_FEAT" \
         --SiftExtraction.domain_size_pooling "$DSP" \
