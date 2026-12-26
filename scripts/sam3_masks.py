@@ -71,7 +71,6 @@ import time
 from pathlib import Path
 
 import numpy as np
-import torch
 from PIL import Image
 from scale_sidecar import plate_for_capture
 
@@ -92,23 +91,55 @@ BASE_PROMPTS = [
     "blue board",           # 0.94 / 0.77  THE SCALE REFERENCE: a known 190 x 130 mm plate,
     "blue metal plate",     # 0.84 / 0.53  which every sherd measurement is derived from
 ]
+GRAY_BASE_PROMPTS = [
+    "rectangular metal plate",  # 2026 grey metal plate (190 x 130 mm); swept across D01/D04/D05:
+]                               # scores 0.50-0.90 on the plate and avoids the circular dial & clamps
+GRAY_BASE_THRESHOLD = 0.5
 TURNTABLE_PROMPTS = [
     "dial",                 # 0.81 / 0.36  graduated, rotates with the tree, strongly
     "round base",           # 0.54 / 0.74  textured -- useful rigid features for SOLVING,
 ]                           #              but not wanted in the finished surface
 
 
+def base_prompt_config(plate, default_threshold=0.3):
+    """Return (prompts, threshold, max_instances) for the seasonal reference plate."""
+    if plate == "gray":
+        return GRAY_BASE_PROMPTS, max(float(default_threshold), GRAY_BASE_THRESHOLD), 1
+    return BASE_PROMPTS, float(default_threshold), None
+
+
+def combine_instance_masks(masks, scores=None, max_instances=None):
+    """Combine instance masks, optionally keeping only the top-scoring instances."""
+    if masks is None or len(masks) == 0:
+        return None, 0, 0.0
+    m = np.asarray(masks)
+    if m.ndim == 4:
+        m = m[:, 0]
+    s = None if scores is None else np.asarray(scores, dtype=float).ravel()
+    best = float(np.max(s)) if s is not None and len(s) else 0.0
+    if max_instances is not None and len(m) > max_instances:
+        if s is not None and len(s) == len(m):
+            keep = np.argsort(-s)[:max_instances]
+        else:
+            keep = np.arange(max_instances)
+        m = m[keep]
+    return np.any(m > 0.5, axis=0), int(len(m)), best
+
+
 def encode_image(processor, model, image, device):
     """Encode the photograph ONCE. Sam3Model.forward accepts vision_embeds, so the vision
     tower does not have to re-run for every prompt -- which is what made the first
     transformers version 13.5 s/frame against 0.04 s on the standalone API."""
+    import torch
+
     inputs = processor(images=image, return_tensors="pt").to(device)
     with torch.inference_mode():
         return model.get_vision_features(inputs["pixel_values"])
 
 
-def union_mask(processor, model, vision_embeds, prompts, device, threshold, target_hw):
-    """Union of all instances matched by any prompt, at the SEGMENTATION size.
+def union_mask(processor, model, vision_embeds, prompts, device, threshold, target_hw,
+               max_instances=None):
+    """Union of matched instances across prompts, at the SEGMENTATION size.
 
     Deliberately not at full resolution. post_process_instance_segmentation upsamples
     every instance separately, and "metal rod" alone returns 24-89 of them; asking for
@@ -116,6 +147,8 @@ def union_mask(processor, model, vision_embeds, prompts, device, threshold, targ
     what actually made this slow -- not the vision encoder. The union is one mask, so it
     is cheaper to combine here and upscale once afterwards.
     """
+    import torch
+
     total = np.zeros(target_hw, bool)
     detail = {}
     for prompt in prompts:
@@ -129,14 +162,12 @@ def union_mask(processor, model, vision_embeds, prompts, device, threshold, targ
             target_sizes=[target_hw])[0]
         masks = res.get("masks")
         scores = res.get("scores")
-        n = 0
-        if masks is not None and len(masks):
-            m = masks.detach().cpu().numpy()
-            if m.ndim == 4:
-                m = m[:, 0]
-            total |= np.any(m > 0.5, axis=0)
-            n = int(len(m))
-        best = float(scores.max()) if scores is not None and len(scores) else 0.0
+        m_np = masks.detach().cpu().numpy() if masks is not None and len(masks) else None
+        s_np = (scores.detach().float().cpu().numpy()
+                if scores is not None and len(scores) else None)
+        combined, n, best = combine_instance_masks(m_np, s_np, max_instances=max_instances)
+        if combined is not None:
+            total |= combined
         detail[prompt] = dict(instances=n, best=round(best, 3))
     return total, detail
 
@@ -192,10 +223,13 @@ def main():
     args = ap.parse_args()
     capture = args.capture or "/".join(args.images.parts[-2:])
     plate = plate_for_capture(capture) or "blue"
-    base_prompts = ["gray metal plate"] if plate == "gray" else BASE_PROMPTS
-    print(f"  reference plate: {plate} ({', '.join(base_prompts)})")
+    base_prompts, base_threshold, base_max_instances = base_prompt_config(
+        plate, args.threshold)
+    print(f"  reference plate: {plate} ({', '.join(base_prompts)}, "
+          f"thr={base_threshold}, max_inst={base_max_instances or 'all'})")
 
     import cv2
+    import torch
     from transformers import Sam3Model, Sam3Processor
 
     paths = sorted(p for p in args.images.iterdir()
@@ -241,7 +275,8 @@ def main():
         hardware, hd = union_mask(processor, model, vision_embeds, HARDWARE_PROMPTS,
                                   device, args.threshold, (sh, sw))
         base_raw, bd = union_mask(processor, model, vision_embeds, base_prompts,
-                                  device, args.threshold, (sh, sw))
+                                  device, base_threshold, (sh, sw),
+                                  max_instances=base_max_instances)
         table, td = union_mask(processor, model, vision_embeds, TURNTABLE_PROMPTS,
                                device, args.threshold, (sh, sw))
         rig = hardware | base_raw | table

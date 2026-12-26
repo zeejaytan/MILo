@@ -11,8 +11,8 @@ dominate any fit. The rendered selection made it obvious and the numbers never d
 aspect ratios of 1.66, 1.95, 2.50 against a true 1.462, and scale factors disagreeing by
 13-29%. SAM 3 prompted with "blue board" finds exactly ONE region at 0.94 confidence and no
 knobs, so the isolation is done semantically and the geometry is only asked to measure.
-For captures with a gray plate, use the gray metal plate prompt and let the same
-multi-view vote select from the full cloud, without a colour prefilter.
+For captures with a gray plate, use the rectangular metal plate prompt (top-1 at threshold
+0.5) and let the same multi-view vote select from the full cloud, without a colour prefilter.
 
 WHAT MAKES THE ANSWER CHECKABLE. A rectangle of known proportions is self-validating: the
 long and short edges give two independent scale factors, and they can only agree if the
@@ -59,6 +59,15 @@ from scale_sidecar import plate_for_capture
 LONG_MM, SHORT_MM = 190.0, 130.0          # top face of the base, from the record
 TRUE_ASPECT = LONG_MM / SHORT_MM          # 1.4615
 ASPECT_TOL = 0.05                         # ~3.4%; looser than this and the region is wrong
+GRAY_BASE_PROMPT = "rectangular metal plate"
+GRAY_BASE_THRESHOLD = 0.5
+
+
+def plate_prompt_config(plate):
+    """Return (prompt, threshold, max_instances) for the seasonal reference plate."""
+    if plate == "gray":
+        return GRAY_BASE_PROMPT, GRAY_BASE_THRESHOLD, 1
+    return "blue board", 0.3, None
 
 
 # ----------------------------------------------------------------- COLMAP model (undistorted)
@@ -387,8 +396,9 @@ def main():
     else:
         step = max(1, len(imgs) // args.views)
         sampled = imgs[::step][:args.views]
-    prompt = "gray metal plate" if args.plate == "gray" else "blue board"
-    print(f"reference prompt: {prompt!r}")
+    prompt, prompt_threshold, prompt_max_instances = plate_prompt_config(args.plate)
+    print(f"reference prompt: {prompt!r} "
+          f"(threshold={prompt_threshold}, max_instances={prompt_max_instances or 'all'})")
 
     @cache
     def mask_for_image(name):
@@ -408,7 +418,7 @@ def main():
         with torch.inference_mode():
             outputs = model(**inputs)
         result = proc.post_process_instance_segmentation(
-            outputs, threshold=0.3, mask_threshold=0.5,
+            outputs, threshold=prompt_threshold, mask_threshold=0.5,
             target_sizes=[(small.height, small.width)])[0]
         masks = result.get("masks")
         if masks is None or not len(masks):
@@ -416,6 +426,13 @@ def main():
         masks = masks.detach().cpu().numpy()
         if masks.ndim == 4:
             masks = masks[:, 0]
+        if prompt_max_instances is not None and len(masks) > prompt_max_instances:
+            scores = result.get("scores")
+            if scores is not None and len(scores) == len(masks):
+                order = np.argsort(-scores.detach().float().cpu().numpy().ravel())
+                masks = masks[order[:prompt_max_instances]]
+            else:
+                masks = masks[:prompt_max_instances]
         mask = np.any(masks > 0.5, axis=0)
         return cv2.resize(mask.astype(np.uint8), (width, height), interpolation=cv2.INTER_NEAREST)
 
